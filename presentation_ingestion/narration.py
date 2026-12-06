@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Protocol
 
 from .llm import TextGenerationBackend
@@ -46,7 +47,7 @@ class ApiNarrationGenerator:
         return self.backend.generate(
             system_prompt=("Create a concise, accurate presentation narration for one source item. "
                            "Do not invent facts. Return only narration text, without labels or markdown."),
-            user_prompt=str(payload),
+            user_prompt=json.dumps(payload, ensure_ascii=False),
         )
 
 

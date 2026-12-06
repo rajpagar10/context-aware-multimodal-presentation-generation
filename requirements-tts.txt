@@ -1,2 +1,4 @@
-# Optional Task 2E local WAV synthesis backend. Provide a Piper voice .onnx file separately.
+# Optional local TTS and voice-cloning backends.
 piper-tts>=1.8,<2
+qwen-tts>=0.1.1,<0.2
+soundfile>=0.12,<1

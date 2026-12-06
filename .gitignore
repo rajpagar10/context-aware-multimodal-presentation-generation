@@ -1,8 +1,12 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv-qwen312/
 outputs/
 derived/
 .pytest_cache/
+.env
+.env.*
+!.env.example
 samples/
 outputs/

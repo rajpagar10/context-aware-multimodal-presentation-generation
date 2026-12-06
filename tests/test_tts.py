@@ -6,8 +6,10 @@ import unittest
 from unittest.mock import patch
 import wave
 
+import numpy as np
+
 from presentation_ingestion.errors import PipelineError
-from presentation_ingestion.tts import PiperTTSEngine, TTSEngine, TTSResult
+from presentation_ingestion.tts import PiperTTSEngine, Qwen3TTSVoiceCloneEngine, TTSEngine, TTSResult
 
 
 class FakeVoice:
@@ -58,6 +60,55 @@ class TTSTests(unittest.TestCase):
             with wave.open(str(output_path), "rb") as wav_file:
                 self.assertEqual(wav_file.getframerate(), 16000)
                 self.assertGreater(wav_file.getnframes(), 0)
+
+    def test_qwen_voice_clone_reuses_reference_prompt_and_writes_wav(self) -> None:
+        class FakeQwenModel:
+            def __init__(self) -> None:
+                self.prompt_calls = 0
+                self.generated_texts: list[str] = []
+
+            def create_voice_clone_prompt(self, *, ref_audio: str, ref_text: str) -> list[str]:
+                self.prompt_calls += 1
+                self.asserted_reference = (Path(ref_audio).name, ref_text)
+                return ["cached-prompt"]
+
+            def generate_voice_clone(
+                self, *, text: str, language: str, voice_clone_prompt: list[str], max_new_tokens: int
+            ):
+                self.generated_texts.append(text)
+                self.asserted_generation = (language, voice_clone_prompt, max_new_tokens)
+                return [np.zeros(3200, dtype=np.float32)], 16000
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference = root / "reference.wav"
+            with wave.open(str(reference), "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(16000)
+                wav.writeframes(b"\0\0" * 1600)
+            model = FakeQwenModel()
+            engine = Qwen3TTSVoiceCloneEngine(reference, "Reference words")
+            engine._model = model
+            engine._active_device = "cpu"
+
+            first = engine.synthesize("First sentence.", root / "first.wav")
+            second = engine.synthesize("Second sentence.", root / "second.wav")
+
+            self.assertEqual(model.prompt_calls, 1)
+            self.assertEqual(model.generated_texts, ["First sentence.", "Second sentence."])
+            self.assertEqual(model.asserted_generation[2], 192)
+            self.assertEqual(first.metadata["max_new_tokens"], 192)
+            self.assertEqual(model.asserted_reference, ("reference.wav", "Reference words"))
+            self.assertEqual(model.asserted_generation, ("English", ["cached-prompt"], 192))
+            self.assertEqual(first.sample_rate, 16000)
+            self.assertEqual(second.duration_seconds, 0.2)
+            self.assertEqual(first.metadata["backend"], "qwen3-tts-voice-clone")
+
+    def test_qwen_voice_clone_requires_reference_audio_and_text(self) -> None:
+        engine = Qwen3TTSVoiceCloneEngine("missing.wav", "")
+        with self.assertRaisesRegex(PipelineError, "reference audio was not found"):
+            engine.synthesize("A sentence.", "output.wav")
 
     def test_empty_text_and_non_wav_output_are_rejected(self) -> None:
         with TemporaryDirectory() as temporary_directory:

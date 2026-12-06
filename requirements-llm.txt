@@ -1,0 +1,2 @@
+# Optional Google Gemini SDK backend for LLM narration and instruction parsing.
+google-genai>=1.0,<2

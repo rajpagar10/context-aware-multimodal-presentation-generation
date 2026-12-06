@@ -4,9 +4,9 @@ This repository contains **Review 1 — Task 1** of the B.Tech CS(AI) project
 *A Context-Aware Multimodal Presentation Generation Framework Using Few-Shot
 Voice Cloning and Adaptive Speech Synthesis*.
 
-Task 1 is deliberately a foundation, not a TTS or voice-cloning system. It
-accepts presentation, document, media, and script inputs and turns them into a
-single JSON representation for later research modules.
+The current prototype includes multimodal ingestion, narration generation,
+semantic instruction parsing, and experimental speech-analysis adapters. The
+end-to-end cloned-voice presentation video workflow is still under development.
 
 ## Scope
 
@@ -21,9 +21,11 @@ Implemented:
 - semantic (not time-aligned) instruction parsing;
 - a CLI, logging, and automated tests.
 
-Explicitly deferred to Reviews 2 and 3: speaker embeddings, voice cloning,
-MFA/phoneme alignment, F0/energy/emotion extraction, prosody control,
-controllable TTS, subtitles, and video rendering.
+Available as optional or baseline components: word-level ASR alignment,
+frame-based pitch/energy/rate measurements, a SpeechBrain speaker-embedding
+adapter, a Piper TTS adapter, and Qwen3-TTS few-shot voice cloning. A Windows
+video renderer exports PPTX slides through Microsoft PowerPoint and assembles
+them with the matching narration WAVs through FFmpeg.
 
 ## Architecture
 
@@ -52,8 +54,9 @@ Use Python 3.11+ and install the base dependencies:
 python -m pip install -r requirements.txt
 ```
 
-For audio/video ingestion, install FFmpeg and ensure `ffmpeg` and `ffprobe`
-are on `PATH`. For local transcription, install the optional ASR dependencies:
+For audio/video processing, install FFmpeg and ensure `ffmpeg` and `ffprobe`
+are on `PATH`. Rendering PPTX slides to images currently requires Microsoft
+PowerPoint on Windows. For local transcription, install the optional ASR dependencies:
 
 ```powershell
 python -m pip install -r requirements-asr.txt
@@ -65,8 +68,8 @@ GPU use is optional.
 
 ## Configuration
 
-No secret is stored in the repository. To use an OpenAI-compatible chat API
-for narration or instruction planning, configure these environment variables:
+The CLI reads the project `.env` file for OpenAI-compatible narration or
+instruction planning; process environment variables take precedence:
 
 ```powershell
 $env:LLM_API_KEY = "..."
@@ -74,8 +77,13 @@ $env:LLM_BASE_URL = "https://your-provider.example/v1"
 $env:LLM_MODEL = "your-model"
 ```
 
-The default `template` narration mode is fully local and deterministic. The
-default instruction parser is rule-based and produces a safe semantic plan.
+For Gemini, install the SDK with `python -m pip install -r requirements-llm.txt`.
+When `LLM_BASE_URL` points to Google's Gemini API host, the CLI uses the Gemini
+SDK; other OpenAI-compatible providers continue to use the HTTP backend.
+
+The default `template` narration mode is fully local and deterministic. Use
+`--narration-mode api` for LLM-generated narration per slide/page/section. The
+default instruction parser is rule-based and produces a semantic plan.
 
 ## Run
 
@@ -91,14 +99,17 @@ python main.py --input samples/report.pdf --generate-narration --output-dir outp
 python main.py --input samples/talk.wav --asr-model base --output-dir outputs/audio
 python main.py --input samples/talk.mp4 --asr-model base --output-dir outputs/video
 
-# Use an API narration backend (requires the variables above)
+# Use the LLM settings from .env to generate narration scripts
 python main.py --input samples/deck.pptx --generate-narration --narration-mode api --output-dir outputs/api
+
+# Generate per-slide cloned-voice WAV files with the local Qwen3-TTS model
+python main.py --input samples/mqtt.pptx --generate-narration --narration-mode api --generate-audio --output-dir outputs/qwen_clone
 ```
 
 Each run writes `<output-dir>/normalized.json`. Video-derived WAV files are
 placed in `<output-dir>/derived/` and referenced under `artifacts`.
 
-## Browser demo
+## Browser workspace
 
 Start the local demo server with:
 
@@ -106,12 +117,50 @@ Start the local demo server with:
 python demo.py
 ```
 
-Then open `http://127.0.0.1:8765` in a browser. Choose a supported source file,
-select narration or Task 2 speech analysis, and run the pipeline. The page shows
-a summary of the extracted content and speech evidence, plus the normalized
-JSON with a download button. Demo inputs and results are saved under
-`outputs/browser_demo/`. The server listens on localhost only and uses the same
-pipeline CLI and optional dependencies described above.
+Then open `http://127.0.0.1:8765` in a browser. The local workspace accepts a
+source file, lets you choose template or API narration, accepts an optional
+custom WAV voice reference and transcript, and provides controls for speech
+analysis and PPTX video rendering. API mode uses the project `.env`; credentials
+are not displayed in the page. The interface shows job progress and logs, then
+offers the normalized JSON, generated WAVs, and (for PPTX) the rendered MP4 and
+timing map. Jobs and outputs are saved under `outputs/browser_demo/jobs/`.
+
+Only one generation job runs at a time to avoid competing for local GPU memory.
+The browser upload limit is 500 MB. Video generation requires PPTX, narration,
+and cloned audio; a silent pause between slides is configurable. The server
+binds to localhost only. Custom reference audio must be WAV and needs its
+transcript; otherwise the CLI’s configured default reference is used.
+
+## Generate a synchronized presentation video
+
+After producing one narration WAV per slide, render a 1080p MP4 with a one
+second silent hold between slides. The slide remains visible during the pause;
+the final slide has no trailing pause.
+
+```powershell
+python render_video.py `
+  --presentation samples/mqtt.pptx `
+  --normalized-json outputs/browser_demo/<run-id>/normalized.json `
+  --audio-dir outputs/qwen_voice_clone/slides `
+  --audio-manifest outputs/qwen_voice_clone/slides/manifest.json `
+  --output outputs/qwen_voice_clone/presentation.mp4 `
+  --buffer-seconds 1.0
+```
+
+The renderer writes a `<video-name>_timing.json` file with each slide's start,
+speech-end, and slide-end timestamps. Use `--width`, `--height`, `--fps`, and
+`--buffer-seconds` to adjust the video format and pauses.
+
+## Development sequence
+
+1. Extract source content and generate an editable narration script with the
+   LLM (current step; saved in `normalized.json`).
+2. Qwen3-TTS narration voice cloning is now integrated as an optional pipeline
+   stage; verify output quality and refine reference-voice controls.
+3. Align generated speech to narration segments and associate them with
+   slides/pages.
+4. Render slides to video and synchronize each slide duration to its narration;
+   slide rendering and audio timing are now implemented for PPTX.
 
 ## Output outline
 

@@ -117,6 +117,22 @@ class PipelineTaskTwoIntegrationTests(unittest.TestCase):
         self.assertEqual(representation.narration[0].origin, "user_script")
         self.assertEqual(representation.speech_analysis.status, "not_started")
 
+    def test_audio_generation_writes_wav_artifacts_without_enabling_analysis(self) -> None:
+        pipeline = IngestionPipeline(
+            PipelineConfig(self.root / "audio_only", generate_audio=True),
+            transcriber=StubTranscriber(),
+            tts_engine=StubTTSEngine(),
+        )
+
+        representation, _ = pipeline.run(self.script)
+
+        generated = [artifact for artifact in representation.artifacts if artifact.kind == "generated_tts"]
+        self.assertEqual(len(generated), 1)
+        self.assertTrue(Path(generated[0].path).is_file())
+        self.assertEqual(generated[0].metadata["narration_item_id"], representation.narration[0].id)
+        self.assertEqual(generated[0].metadata["content_item_ids"], representation.narration[0].content_item_ids)
+        self.assertEqual(representation.speech_analysis.status, "not_started")
+
     def test_source_audio_reuses_existing_transcription_evidence(self) -> None:
         audio_path = self.root / "source.wav"
         StubTTSEngine().synthesize("source", audio_path)

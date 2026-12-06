@@ -38,6 +38,7 @@ class PipelineConfig:
     generate_narration: bool = False
     rewrite_existing_speech: bool = False
     enable_speech_analysis: bool = False
+    generate_audio: bool = False
     max_input_bytes: int = 1024 * 1024 * 1024
 
 
@@ -73,6 +74,8 @@ class IngestionPipeline:
             instructions=InstructionRecord(raw_text=instruction, parser=self.instruction_parser.name if instruction else None),
         )
         representation.narration = self._narration_for(representation)
+        if self.config.generate_audio:
+            self._generate_narration_audio(representation)
         if instruction:
             representation.semantic_control_plan = self.instruction_parser.parse(instruction, representation.content_items)
         if self.config.enable_speech_analysis:
@@ -96,6 +99,36 @@ class IngestionPipeline:
             return generated_narration(representation.content_items, self.narrator)
         return []
 
+    def _generate_narration_audio(self, representation: NormalizedRepresentation) -> None:
+        if self.tts_engine is None:
+            raise PipelineError("Audio generation was requested, but no TTS engine is configured.", stage="tts", modality="audio")
+        if not representation.narration:
+            raise PipelineError("Audio generation was requested, but there is no narration to synthesize.", stage="tts", modality="audio")
+        content_items_by_id = {item.id: item for item in representation.content_items}
+        for narration in representation.narration:
+            slide_number = None
+            for content_item_id in narration.content_item_ids:
+                content_item = content_items_by_id.get(content_item_id)
+                candidate = content_item.metadata.get("slide_number") if content_item else None
+                if isinstance(candidate, int) and candidate > 0:
+                    slide_number = candidate
+                    break
+            audio_name = f"slide_{slide_number:02d}.wav" if slide_number else f"{narration.id}.wav"
+            destination = self.config.output_dir / "derived" / audio_name
+            result = self.tts_engine.synthesize(narration.text, destination)
+            representation.artifacts.append(PipelineArtifact(
+                kind="generated_tts",
+                path=str(result.output_path),
+                metadata={
+                    **result.metadata,
+                    "sample_rate_hz": result.sample_rate,
+                    "duration_seconds": result.duration_seconds,
+                    "narration_item_id": narration.id,
+                    "content_item_ids": narration.content_item_ids,
+                    **({"slide_number": slide_number} if slide_number is not None else {}),
+                },
+            ))
+
     def _populate_speech_analysis(self, representation: NormalizedRepresentation, input_path: Path, input_kind: InputKind) -> None:
         """Attach optional Task 2 evidence without invalidating a Task 1 result."""
         analysis = SpeechAnalysis()
@@ -116,21 +149,33 @@ class IngestionPipeline:
             )
 
         if self.tts_engine is not None:
+            artifacts_by_narration = {
+                str(artifact.metadata.get("narration_item_id")): artifact
+                for artifact in representation.artifacts
+                if artifact.kind == "generated_tts" and artifact.metadata.get("narration_item_id")
+            }
             for narration in representation.narration:
                 attempted_sources += 1
                 tts_path = self.config.output_dir / "derived" / f"{narration.id}.wav"
                 try:
-                    result = self.tts_engine.synthesize(narration.text, tts_path)
-                    transcript = self.transcriber.transcribe(result.output_path)
-                    representation.artifacts.append(PipelineArtifact(
-                        kind="generated_tts",
-                        path=str(result.output_path),
-                        metadata=result.metadata,
-                    ))
+                    artifact = artifacts_by_narration.get(narration.id)
+                    if artifact is None:
+                        result = self.tts_engine.synthesize(narration.text, tts_path)
+                        artifact = PipelineArtifact(
+                            kind="generated_tts", path=str(result.output_path), metadata={
+                                **result.metadata, "sample_rate_hz": result.sample_rate,
+                                "duration_seconds": result.duration_seconds,
+                                "narration_item_id": narration.id,
+                                "content_item_ids": narration.content_item_ids,
+                            },
+                        )
+                        representation.artifacts.append(artifact)
+                    generated_audio_path = Path(artifact.path)
+                    transcript = self.transcriber.transcribe(generated_audio_path)
                     self._analyze_audio(
                         representation,
                         analysis,
-                        result.output_path,
+                        generated_audio_path,
                         transcript,
                         source="generated_tts",
                         content_item_ids=narration.content_item_ids,
