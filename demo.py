@@ -15,6 +15,8 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
+from presentation_ingestion.narration import GREETINGS
+
 
 ROOT = Path(__file__).resolve().parent
 DEMO_OUTPUT = ROOT / "outputs" / "browser_demo"
@@ -49,7 +51,8 @@ PAGE = r'''<!doctype html>
 <section class="hero"><div><div class="eyebrow">Presentation generation workspace</div><h1>From source material<br>to narrated video.</h1><p>Extract content, create narration, clone a selected voice, and render synchronized PowerPoint slides. Configure one run below and inspect its outputs as they finish.</p></div></section>
 <div class="layout"><aside class="card config"><div class="card-head"><h2>Configure your run</h2><span class="step-label">01 — INPUT</span></div>
 <div class="field"><div class="label-row"><label for="sourceFile">Source file</label><span class="hint-pill">Up to 500 MB</span></div><label id="dropZone" class="drop" for="sourceFile"><div><div class="drop-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 16V4m0 0L7 9m5-5 5 5"/><path d="M5 14v5h14v-5"/></svg></div><strong>Choose a file or drop it here</strong><small>PPTX · PDF · DOCX · TXT · audio · video</small><div class="picked" id="sourceName">No file selected</div></div></label><input class="hidden" id="sourceFile" type="file" accept=".pptx,.pdf,.docx,.txt,.wav,.mp3,.m4a,.aac,.flac,.ogg,.opus,.mp4,.mov,.mkv,.avi,.webm,.m4v"></div>
-<div class="field"><div class="label-row"><label>Narration generator</label><span class="step-label">02 — SCRIPT</span></div><div class="segmented"><label><input type="radio" name="narrationMode" value="template" checked>Local template</label><label><input type="radio" name="narrationMode" value="api">LLM from .env</label></div><p class="helper">API mode reads the project’s LLM settings. The key is never shown in this page.</p></div>
+<div class="field"><div class="label-row"><label>Narration generator</label><span class="step-label">02 — SCRIPT</span></div><div class="segmented"><label><input type="radio" name="narrationMode" value="template" checked>Local template</label><label><input type="radio" name="narrationMode" value="api">LLM from .env</label></div><p class="helper">API mode creates a connected presenter-style talk track using the project’s LLM settings. The key is never shown here.</p></div>
+<div class="field hidden" id="narrationOptions"><div class="label-row"><label for="narrationGreeting">Opening greeting</label><span class="step-label">PRESENTATION STYLE</span></div><select class="select-input" id="narrationGreeting"><option value="hello_everyone">Hello everyone</option><option value="morning">Good morning everyone</option><option value="afternoon">Good afternoon everyone</option><option value="evening">Good evening everyone</option></select><p class="helper">Used at the start of the presentation. API narration also creates a brief closing on the final slide or section.</p></div>
 <div class="field toggle-row"><input class="switch" id="generateNarration" type="checkbox" checked><div class="toggle-copy"><strong>Generate narration script</strong><span>Create narration for each extracted slide or document section.</span></div></div>
 <div class="field"><div class="label-row"><label for="instruction">Delivery instruction</label><span class="step-label">OPTIONAL</span></div><textarea class="textarea" id="instruction" placeholder="For example: speak calmly and emphasize the key findings"></textarea></div>
 <div class="field"><div class="label-row"><label>Voice cloning</label><span class="step-label">03 — VOICE</span></div><div class="toggle-row"><input class="switch" id="cloneVoice" type="checkbox"><div class="toggle-copy"><strong>Generate speech in a reference voice</strong><span>Uses Qwen3-TTS and the selected reference audio with its transcript.</span></div></div>
@@ -75,17 +78,18 @@ sourceFile.addEventListener('change',()=>{const f=sourceFile.files[0];$('#source
 function formatBytes(n){return n<1048576?`${Math.ceil(n/1024)} KB`:`${(n/1048576).toFixed(1)} MB`}
 for(const eventName of ['dragover','dragenter'])drop.addEventListener(eventName,e=>{e.preventDefault();drop.classList.add('over')});for(const eventName of ['dragleave','drop'])drop.addEventListener(eventName,e=>{e.preventDefault();drop.classList.remove('over')});drop.addEventListener('drop',e=>{const f=e.dataTransfer.files[0];if(f){sourceFile.files=e.dataTransfer.files;sourceFile.dispatchEvent(new Event('change'))}});
 $('#chooseReference').addEventListener('click',()=>$('#referenceAudio').click());$('#referenceAudio').addEventListener('change',()=>$('#referenceAudioName').value=$('#referenceAudio').files[0]?.name||'Built-in reference voice');
-$('#cloneVoice').addEventListener('change',()=>$('#voiceOptions').classList.toggle('hidden',!$('#cloneVoice').checked));$('#renderVideo').addEventListener('change',()=>{if($('#renderVideo').checked){$('#generateNarration').checked=true;$('#cloneVoice').checked=true;$('#voiceOptions').classList.remove('hidden')}$('#videoOptions').classList.toggle('hidden',!$('#renderVideo').checked)});
+function updateNarrationOptions(){const api=document.querySelector('input[name="narrationMode"]:checked').value==='api';$('#narrationOptions').classList.toggle('hidden',!api||!$('#generateNarration').checked)}document.querySelectorAll('input[name="narrationMode"]').forEach(radio=>radio.addEventListener('change',updateNarrationOptions));$('#generateNarration').addEventListener('change',updateNarrationOptions);updateNarrationOptions();
+$('#cloneVoice').addEventListener('change',()=>$('#voiceOptions').classList.toggle('hidden',!$('#cloneVoice').checked));$('#renderVideo').addEventListener('change',()=>{if($('#renderVideo').checked){$('#generateNarration').checked=true;$('#cloneVoice').checked=true;$('#voiceOptions').classList.remove('hidden')}$('#videoOptions').classList.toggle('hidden',!$('#renderVideo').checked);updateNarrationOptions()});
 function updateVideoAvailability(){const ext=sourceFile.files[0]?.name.split('.').pop()?.toLowerCase();const supported=ext==='pptx';$('#renderVideo').disabled=!supported;if(!supported&&$('#renderVideo').checked){$('#renderVideo').checked=false;$('#videoOptions').classList.add('hidden')}$('#videoHelp').textContent=supported?'PPTX only; requires narration and voice audio.':'Choose a PPTX source to enable video rendering.'}
 $('#runButton').addEventListener('click',startRun);
 async function startRun(){clearError();const file=sourceFile.files[0];if(!file){showError('Choose a source file first.');return}if(file.size>500*1024*1024){showError('The browser workspace accepts source files up to 500 MB.');return}if($('#renderVideo').checked&&(!$('#generateNarration').checked||!$('#cloneVoice').checked)){showError('Video rendering requires generated narration and voice audio.');return}const voiceFile=$('#referenceAudio').files[0];const refText=$('#referenceText').value.trim();if(voiceFile&&voiceFile.size>100*1024*1024){showError('Reference WAV files must be smaller than 100 MB.');return}if(voiceFile&&!refText){showError('Add the transcript for the selected reference voice WAV.');return}if(voiceFile&&!voiceFile.name.toLowerCase().endsWith('.wav')){showError('The reference voice sample must be a WAV file.');return}if($('#cloneVoice').checked&&!$('#generateNarration').checked&&!['wav','mp3','m4a','aac','flac','ogg','opus','mp4','mov','mkv','avi','webm','m4v'].includes(file.name.split('.').pop().toLowerCase())){showError('Enable narration before cloning speech.');return}
-const form=new FormData();form.append('source',file);form.append('narration_mode',document.querySelector('input[name="narrationMode"]:checked').value);form.append('generate_narration',$('#generateNarration').checked?'1':'0');form.append('clone_voice',$('#cloneVoice').checked?'1':'0');form.append('reference_text',refText);form.append('render_video',$('#renderVideo').checked?'1':'0');form.append('buffer_seconds',$('#bufferSeconds').value);form.append('speech_analysis',$('#speechAnalysis').checked?'1':'0');form.append('instruction',$('#instruction').value.trim());form.append('asr_model',$('#asrModel').value);form.append('asr_device',$('#asrDevice').value);if(voiceFile)form.append('reference_audio',voiceFile);
+const form=new FormData();form.append('source',file);form.append('narration_mode',document.querySelector('input[name="narrationMode"]:checked').value);form.append('narration_greeting',$('#narrationGreeting').value);form.append('generate_narration',$('#generateNarration').checked?'1':'0');form.append('clone_voice',$('#cloneVoice').checked?'1':'0');form.append('reference_text',refText);form.append('render_video',$('#renderVideo').checked?'1':'0');form.append('buffer_seconds',$('#bufferSeconds').value);form.append('speech_analysis',$('#speechAnalysis').checked?'1':'0');form.append('instruction',$('#instruction').value.trim());form.append('asr_model',$('#asrModel').value);form.append('asr_device',$('#asrDevice').value);if(voiceFile)form.append('reference_audio',voiceFile);
 $('#runButton').disabled=true;$('#emptyState').style.display='none';$('#results').classList.remove('on');$('#progressCard').classList.add('on');$('#statusChip').textContent='SUBMITTING';$('#progressTitle').textContent='Starting your run';$('#progressDescription').textContent='Uploading files and preparing the pipeline.';try{const response=await fetch('/api/jobs',{method:'POST',body:form});const data=await response.json();if(!response.ok)throw new Error(data.error||'Could not start the pipeline.');activeJob=data.job_id;pollJob()}catch(error){showError(error.message);$('#progressCard').classList.remove('on');$('#emptyState').style.display='grid';$('#runButton').disabled=false}}
 async function pollJob(){if(!activeJob)return;try{const response=await fetch(`/api/jobs/${encodeURIComponent(activeJob)}`,{cache:'no-store'});const job=await response.json();if(!response.ok)throw new Error(job.error||'Could not read job status.');renderJob(job);if(job.status==='queued'||job.status==='running'){setTimeout(pollJob,1400)}else{$('#runButton').disabled=false;$('#cancelButton').classList.add('hidden');if(job.status==='failed')showError(job.error||'The pipeline failed.')}}catch(error){showError(error.message);$('#runButton').disabled=false}}
 function renderJob(job){$('#progressCard').classList.add('on');$('#statusChip').textContent=job.status.toUpperCase();$('#progressTitle').textContent=job.stage_label||'Processing';$('#progressDescription').textContent=job.message||'Working on the selected input.';$('#cancelButton').classList.toggle('hidden',!['queued','running'].includes(job.status));for(const [id,on] of [['stepPipeline',job.stage==='pipeline'||job.stage==='voice'||job.stage==='video'||job.stage==='complete'],['stepVoice',job.stage==='voice'||(job.stage==='video'&&job.has_voice)||(job.stage==='complete'&&job.has_voice)],['stepVideo',job.stage==='video'||(job.stage==='complete'&&job.has_video)]])$(`#${id}`).classList.toggle('active',!!on);const log=(job.logs||[]).join('');if(log!==lastLog){$('#runLog').textContent=log||'Waiting for pipeline output.';$('#runLog').scrollTop=$('#runLog').scrollHeight;lastLog=log}if(job.result)renderResult(job.result);if(job.status==='failed')$('#progressDescription').textContent='The run stopped. Review the log and error message.'}
 $('#cancelButton').addEventListener('click',async()=>{if(!activeJob)return;$('#cancelButton').disabled=true;try{await fetch(`/api/jobs/${encodeURIComponent(activeJob)}/cancel`,{method:'POST'})}finally{setTimeout(()=>$('#cancelButton').disabled=false,1800)}})
 function renderResult(result){const s=result.summary||{};$('#results').classList.add('on');$('#statKind').textContent=(s.input_kind||'—').toUpperCase();$('#statItems').textContent=s.content_count??'—';$('#statNarration').textContent=s.narration_count??'—';$('#statAnalysis').textContent=(s.analysis_status||'not started').replaceAll('_',' ');$('#sourceLabel').textContent=esc(s.filename||'SOURCE ITEMS');$('#contentList').innerHTML=(s.content_preview||[]).map(item=>`<div class="content-item"><div class="content-meta">${esc(item.kind)} · ${esc(item.index)}</div><div class="content-text">${esc(item.text||'(No extractable text)')}</div></div>`).join('')||'<div class="helper">No content preview is available.</div>';const out=result.outputs||{};const links=[];if(out.normalized_url)links.push(`<a class="link-button" href="${esc(out.normalized_url)}" download>Normalized JSON</a>`);if(out.video_url){links.push(`<a class="link-button" href="${esc(out.video_url)}" download>Presentation MP4</a>`);$('#videoResult').style.display='block';$('#videoDownload').href=out.video_url;$('#timingDownload').href=out.timing_url||'#';$('#videoPlayer').src=out.video_url;$('#videoPlayer').load()}else{$('#videoResult').style.display='none';$('#videoPlayer').removeAttribute('src')}if(out.timing_url&&!out.video_url)links.push(`<a class="link-button" href="${esc(out.timing_url)}" download>Timing map</a>`);$('#outputLinks').innerHTML=links.join('');$('#fileCount').textContent=`${links.length+(out.audio_urls||[]).length} FILES`;$('#audioLinks').innerHTML=(out.audio_urls||[]).map((audio,index)=>`<a class="audio-link" href="${esc(audio.url)}" download>Slide audio ${String(audio.slide_number??index+1).padStart(2,'0')} <span>WAV</span></a>`).join('')}
-</script></body></html>'''
+</script><script>const restoredJob=new URLSearchParams(location.search).get('job');if(restoredJob){activeJob=restoredJob;document.querySelector('#emptyState').style.display='none';pollJob()}</script></body></html>'''
 
 
 def _safe_name(filename: str, fallback: str) -> str:
@@ -223,7 +227,8 @@ def _run_job(job_id: str, source_path: Path, output_dir: Path, options: dict[str
         command = [
             sys.executable, str(ROOT / "main.py"), "--input", str(source_path),
             "--output-dir", str(output_dir), "--narration-mode", str(options["narration_mode"]),
-            "--instruction-mode", "api" if options.get("instruction") and options.get("narration_mode") == "api" else "rule",
+            "--narration-greeting", str(options.get("narration_greeting", "hello_everyone")),
+            "--instruction-mode", "rule",
             "--asr-model", str(options["asr_model"]), "--asr-device", str(options["asr_device"]),
             "--verbose",
         ]
@@ -326,6 +331,39 @@ class DemoHandler(BaseHTTPRequestHandler):
             job_id = parsed.path.rsplit("/", 1)[-1]
             with JOBS_LOCK:
                 job = JOBS.get(job_id)
+                if job is None:
+                    output_dir = JOB_ROOT / job_id / "output"
+                    normalized_path = output_dir / "normalized.json"
+                    video_path = output_dir / "presentation.mp4"
+                    if normalized_path.is_file() and video_path.is_file():
+                        job = {
+                            "job_id": job_id, "status": "complete", "stage": "complete",
+                            "stage_label": "Recovered completed run",
+                            "message": "Recovered narration and video are ready to preview and download.",
+                            "logs": [], "has_voice": True, "has_video": True,
+                        }
+                        JOBS[job_id] = job
+                        try:
+                            job["result"] = _build_result(job_id, normalized_path, output_dir, True)
+                        except Exception as exc:
+                            job["status"] = "failed"
+                            job["error"] = f"Could not load recovered result: {exc}"
+                if job is not None and job.get("status") in {"cancelled", "failed"}:
+                    output_dir = JOB_ROOT / job_id / "output"
+                    normalized_path = output_dir / "normalized.json"
+                    video_path = output_dir / "presentation.mp4"
+                    if normalized_path.is_file() and video_path.is_file():
+                        try:
+                            recovered_result = _build_result(job_id, normalized_path, output_dir, True)
+                        except Exception as exc:
+                            job["recovery_error"] = str(exc)
+                        else:
+                            audio_count = len(recovered_result.get("outputs", {}).get("audio_urls", []))
+                            job.update(
+                                status="complete", stage="complete", stage_label="Run complete",
+                                message="Recovered narration and video are ready to preview and download.",
+                                result=recovered_result, has_voice=audio_count > 0, has_video=True,
+                            )
                 snapshot = dict(job) if job else None
             if snapshot is None:
                 self._json_response(404, {"error": "Run not found."})
@@ -367,6 +405,10 @@ class DemoHandler(BaseHTTPRequestHandler):
             content_type = self.headers.get("Content-Type", "")
             body = self.rfile.read(size)
             fields, files = _parse_multipart(content_type, body)
+            narration_greeting = fields.get("narration_greeting", "hello_everyone")
+            if narration_greeting not in GREETINGS:
+                self._json_response(400, {"error": "Choose a supported opening greeting."})
+                return
             if "source" not in files:
                 self._json_response(400, {"error": "Choose a source file before starting the run."})
                 return
@@ -433,6 +475,7 @@ class DemoHandler(BaseHTTPRequestHandler):
 
             options: dict[str, object] = {
                 "narration_mode": fields.get("narration_mode", "template"),
+                "narration_greeting": narration_greeting,
                 "generate_narration": generate_narration,
                 "clone_voice": clone_voice,
                 "reference_audio": reference_audio,

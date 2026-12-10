@@ -30,6 +30,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--tts-model", default="Qwen/Qwen3-TTS-12Hz-0.6B-Base", help="Local Qwen3-TTS Base model name or path")
     parser.add_argument("--tts-device", default="auto", choices=("auto", "cpu", "cuda"), help="Qwen model device")
     parser.add_argument("--narration-mode", choices=("template", "api"), default="template")
+    parser.add_argument(
+        "--narration-greeting", choices=("morning", "afternoon", "evening", "hello_everyone"),
+        default="hello_everyone", help="Opening greeting for API-generated presentation narration",
+    )
     parser.add_argument("--instruction-mode", choices=("rule", "api"), default="rule")
     parser.add_argument("--asr-model", default="base", help="faster-whisper model name")
     parser.add_argument("--asr-device", default="auto", choices=("auto", "cpu", "cuda"))
@@ -50,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
                 backend = GoogleGenAIBackend()
             else:
                 backend = OpenAICompatibleBackend()
-        narrator = ApiNarrationGenerator(backend) if args.narration_mode == "api" and backend else TemplateNarrationGenerator()
+        narrator = ApiNarrationGenerator(backend, greeting=args.narration_greeting) if args.narration_mode == "api" and backend else TemplateNarrationGenerator()
         instruction_parser = ApiInstructionParser(backend) if args.instruction_mode == "api" and backend else RuleBasedInstructionParser()
         tts_engine = None
         if args.generate_audio:

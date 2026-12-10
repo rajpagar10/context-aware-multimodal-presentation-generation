@@ -83,7 +83,14 @@ SDK; other OpenAI-compatible providers continue to use the HTTP backend.
 
 The default `template` narration mode is fully local and deterministic. Use
 `--narration-mode api` for LLM-generated narration per slide/page/section. The
-default instruction parser is rule-based and produces a semantic plan.
+LLM mode creates a spoken explanation of the source rather than reading its
+sentences or bullets verbatim. The extracted source remains unchanged under
+`content_items`; the explanatory talk track is stored separately under
+`narration`. API narration follows presentation flow: it opens with a greeting,
+uses transitions between sections, and closes with a short recap and thanks.
+The default greeting is “Hello everyone”; choose another with
+`--narration-greeting morning|afternoon|evening|hello_everyone`. The default
+instruction parser is rule-based and produces a semantic plan.
 
 ## Run
 
@@ -118,12 +125,16 @@ python demo.py
 ```
 
 Then open `http://127.0.0.1:8765` in a browser. The local workspace accepts a
-source file, lets you choose template or API narration, accepts an optional
-custom WAV voice reference and transcript, and provides controls for speech
-analysis and PPTX video rendering. API mode uses the project `.env`; credentials
-are not displayed in the page. The interface shows job progress and logs, then
+source file, lets you choose template or API narration, select an opening
+greeting for presentation-style narration, accepts an optional custom WAV voice
+reference and transcript, and provides controls for speech analysis and PPTX
+video rendering. API mode uses the project `.env`; credentials are not
+displayed in the page. The interface shows job progress and logs, then
 offers the normalized JSON, generated WAVs, and (for PPTX) the rendered MP4 and
 timing map. Jobs and outputs are saved under `outputs/browser_demo/jobs/`.
+LLM narration requires outbound HTTPS access from the Python process running
+`demo.py`; pipeline workers inherit that process's network restrictions. Start
+the server from a terminal with access to the configured LLM host.
 
 Only one generation job runs at a time to avoid competing for local GPU memory.
 The browser upload limit is 500 MB. Video generation requires PPTX, narration,
@@ -146,6 +157,10 @@ python render_video.py `
   --output outputs/qwen_voice_clone/presentation.mp4 `
   --buffer-seconds 1.0
 ```
+
+When PowerPoint slide images were already exported in a previous run, pass
+`--slides-dir path/to/slides` to reuse them and skip PowerPoint COM export. This
+is useful for resuming a render from existing narration WAV files.
 
 The renderer writes a `<video-name>_timing.json` file with each slide's start,
 speech-end, and slide-end timestamps. Use `--width`, `--height`, `--fps`, and

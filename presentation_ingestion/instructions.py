@@ -44,11 +44,16 @@ class RuleBasedInstructionParser:
             target = self._target(clause)
             if attrs is None or target is None:
                 continue
-            resolved = _resolve_target(target, items)
-            directives.append(SemanticDirective(
-                id=stable_id("directive", clause, len(directives) + 1), target=resolved, attributes=attrs,
-                confidence=0.9 if resolved.content_item_id else 0.55,
-            ))
+            ranged_items = self._range_items(clause, items)
+            resolved_targets = [
+                ControlTarget(content_item_id=item.id, selector_type="section", selector_value=f"slide {item.index}")
+                for item in ranged_items
+            ] or [_resolve_target(target, items)]
+            for resolved in resolved_targets:
+                directives.append(SemanticDirective(
+                    id=stable_id("directive", clause, len(directives) + 1), target=resolved, attributes=attrs,
+                    confidence=0.9 if resolved.content_item_id else 0.55,
+                ))
         warnings = []
         if not directives:
             warnings.append("No supported semantic control phrase was recognized. Try phrases such as 'calm during introduction' or 'emphasize accuracy'.")
@@ -103,6 +108,15 @@ class RuleBasedInstructionParser:
                 return re.sub(r"\bvalue$", "", target, flags=re.IGNORECASE).strip() or target
         return None
 
+    @staticmethod
+    def _range_items(clause: str, items: list[ContentItem]) -> list[ContentItem]:
+        match = re.search(r"\b(?:slides?|pages?)\s+(\d+)\s*(?:to|through|[-–])\s*(\d+)\b", clause, re.IGNORECASE)
+        if not match:
+            return []
+        start, end = (int(value) for value in match.groups())
+        low, high = sorted((start, end))
+        return [item for item in items if low <= item.index <= high]
+
 
 class ApiInstructionParser:
     name = "api"
@@ -113,13 +127,16 @@ class ApiInstructionParser:
     def parse(self, instruction: str, items: list[ContentItem]) -> SemanticControlPlan:
         inventory = [{"id": item.id, "title": item.structure.title, "text": item.text} for item in items]
         answer = self.backend.generate(
-            system_prompt=("Convert the instruction to JSON with a 'directives' array. Every directive requires "
+            system_prompt=("Return exactly one valid JSON object and no surrounding prose or markdown. Convert the "
+                           "instruction to JSON with a 'directives' array. Every directive requires "
                            "target selector_value and attributes only from emotion, energy, pitch, rate, emphasis, pause_before, pause_after. "
                            "Never create timestamps. Use content_item_id only from the supplied inventory."),
             user_prompt=json.dumps({"instruction": instruction, "content_items": inventory}),
         )
         try:
-            payload = json.loads(answer)
+            payload = _instruction_json(answer)
+            if not isinstance(payload, dict) or not isinstance(payload.get("directives", []), list):
+                raise ValueError("Expected an object with a directives array.")
             directives = []
             for index, raw in enumerate(payload.get("directives", []), start=1):
                 raw_target = raw.get("target", {})
@@ -132,6 +149,24 @@ class ApiInstructionParser:
                     id=stable_id("directive", instruction, index), target=target,
                     attributes=ControlAttributes.model_validate(raw.get("attributes", {})), confidence=0.75,
                 ))
-        except (json.JSONDecodeError, ValueError, TypeError) as exc:
-            raise ValueError(f"LLM instruction response did not match the semantic-plan contract: {exc}") from exc
+        except (json.JSONDecodeError, ValueError, TypeError, AttributeError) as exc:
+            fallback = RuleBasedInstructionParser().parse(instruction, items)
+            fallback.warnings.append(
+                f"The LLM instruction response was not valid structured data; rule-based parsing was used instead ({exc})."
+            )
+            return fallback
         return SemanticControlPlan(status="semantic_pending_alignment" if directives else "no_directives", directives=directives, parser=self.name)
+
+
+def _instruction_json(answer: str) -> object:
+    cleaned = answer.strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", cleaned, flags=re.IGNORECASE | re.DOTALL)
+    if fenced:
+        cleaned = fenced.group(1).strip()
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        start, end = cleaned.find("{"), cleaned.rfind("}")
+        if start < 0 or end < start:
+            raise
+        return json.loads(cleaned[start:end + 1])

@@ -19,6 +19,38 @@ class TextGenerationBackend(Protocol):
     def generate(self, *, system_prompt: str, user_prompt: str) -> str: ...
 
 
+def _is_socket_permission_denied(exc: Exception) -> bool:
+    pending: list[object] = [exc]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if getattr(current, "winerror", None) == 10013:
+            return True
+        message = str(current).casefold()
+        if "winerror 10013" in message or "access a socket in a way forbidden" in message:
+            return True
+        for nested in (
+            getattr(current, "__cause__", None),
+            getattr(current, "__context__", None),
+            getattr(current, "reason", None),
+        ):
+            if nested is not None:
+                pending.append(nested)
+    return False
+
+
+def _network_permission_error(provider: str) -> PipelineError:
+    return PipelineError(
+        f"{provider} connection was blocked by the local execution environment (Windows error 10013). "
+        "The Python process running the UI needs outbound HTTPS access to the configured LLM host. "
+        "Restart demo.py from a terminal with network access; pipeline workers inherit the server's restrictions.",
+        stage="llm_connection",
+    )
+
+
 def load_project_env(env_path: str | Path | None = None) -> None:
     """Load missing environment variables from this project’s .env file.
 
@@ -87,6 +119,8 @@ class OpenAICompatibleBackend:
                     stage="llm_generation",
                 ) from exc
             except (urllib.error.URLError, KeyError, IndexError, json.JSONDecodeError) as exc:
+                if _is_socket_permission_denied(exc):
+                    raise _network_permission_error("LLM API") from exc
                 raise PipelineError(f"LLM API request failed: {exc}", stage="llm_generation") from exc
 
     @staticmethod
@@ -143,6 +177,8 @@ class GoogleGenAIBackend:
         except PipelineError:
             raise
         except Exception as exc:
+            if _is_socket_permission_denied(exc):
+                raise _network_permission_error("Gemini") from exc
             raise PipelineError(f"Gemini API request failed: {exc}", stage="llm_generation") from exc
 
 

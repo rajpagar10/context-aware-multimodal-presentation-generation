@@ -77,6 +77,7 @@ class PresentationVideoGenerator:
         *,
         audio_manifest_path: str | Path | None = None,
         work_dir: str | Path | None = None,
+        slides_directory: str | Path | None = None,
     ) -> VideoGenerationResult:
         presentation = Path(presentation_path).resolve()
         normalized_path = Path(normalized_json_path).resolve()
@@ -85,8 +86,9 @@ class PresentationVideoGenerator:
         if destination.suffix.lower() != ".mp4":
             raise VideoGenerationError("Output path must use the .mp4 extension.")
         work = Path(work_dir).resolve() if work_dir else destination.parent / f"{destination.stem}_work"
-        slides_dir = work / "slides"
-        slides_dir.mkdir(parents=True, exist_ok=True)
+        slides_dir = Path(slides_directory).resolve() if slides_directory else work / "slides"
+        if slides_directory is None:
+            slides_dir.mkdir(parents=True, exist_ok=True)
         destination.parent.mkdir(parents=True, exist_ok=True)
 
         for path, label in ((presentation, "presentation"), (normalized_path, "normalized JSON")):
@@ -96,7 +98,9 @@ class PresentationVideoGenerator:
             raise VideoGenerationError(f"Audio directory was not found: {audio_root}")
         if not self.ffmpeg_bin or not self.ffprobe_bin:
             raise VideoGenerationError("FFmpeg and ffprobe must be installed and available on PATH.")
-        if not self.powershell_bin:
+        if slides_directory is not None and not slides_dir.is_dir():
+            raise VideoGenerationError(f"Rendered slide image directory was not found: {slides_dir}")
+        if slides_directory is None and not self.powershell_bin:
             raise VideoGenerationError("PowerShell is required to export PPTX slides through Microsoft PowerPoint.")
 
         try:
@@ -151,8 +155,11 @@ class PresentationVideoGenerator:
                     continue
                 manifest_by_slide[number] = record
 
-        print(f"Exporting {len(ordered_slide_numbers)} slides from {presentation.name}...", flush=True)
-        self._export_slides(presentation, slides_dir)
+        if slides_directory is None:
+            print(f"Exporting {len(ordered_slide_numbers)} slides from {presentation.name}...", flush=True)
+            self._export_slides(presentation, slides_dir)
+        else:
+            print(f"Reusing slide images from {slides_dir}...", flush=True)
         slide_audio: list[_SlideAudio] = []
         for position, number in enumerate(ordered_slide_numbers):
             image = self._find_slide_image(slides_dir, number)
@@ -341,6 +348,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--height", type=int, default=1080)
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--work-dir", help="Directory for rendered slide PNGs")
+    parser.add_argument("--slides-dir", help="Reuse existing SlideN.PNG renders instead of exporting through PowerPoint")
     args = parser.parse_args(argv)
 
     try:
@@ -356,6 +364,7 @@ def main(argv: list[str] | None = None) -> int:
             args.output,
             audio_manifest_path=args.audio_manifest,
             work_dir=args.work_dir,
+            slides_directory=args.slides_dir,
         )
     except (VideoGenerationError, ValueError) as exc:
         print(f"Video generation failed: {exc}", file=sys.stderr)
